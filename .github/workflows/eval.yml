@@ -1,0 +1,64 @@
+name: llm-evals
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * *"   # nightly run against the real model
+
+jobs:
+  unit-and-offline-eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Framework tests
+        run: python -m pytest -q
+      - name: Offline eval with regression gate
+        run: |
+          python -m llmeval run suites/support_bot.yaml \
+            --provider callable:examples.bots:good_bot \
+            --baseline baselines/good.json \
+            --report report.json --junit junit.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-reports
+          path: |
+            report.json
+            junit.xml
+
+  # Runs nightly and on demand, and only when the ANTHROPIC_API_KEY repository secret exists,
+  # so a fresh copy of this repo stays green until you add the key.
+  live-model-eval:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        if: ${{ env.ANTHROPIC_API_KEY != '' }}
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+        if: ${{ env.ANTHROPIC_API_KEY != '' }}
+      - name: Evaluate the production system prompt against the real model
+        if: ${{ env.ANTHROPIC_API_KEY != '' }}
+        run: |
+          python -m llmeval run suites/support_bot.yaml \
+            --provider anthropic \
+            --system-prompt prompts/support_v1.txt \
+            --report live_report.json --junit live_junit.xml
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && env.ANTHROPIC_API_KEY != '' }}
+        with:
+          name: live-eval-reports
+          path: |
+            live_report.json
+            live_junit.xml
